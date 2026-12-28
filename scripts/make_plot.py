@@ -1,116 +1,127 @@
+#!/usr/bin/env python3
 """
-Standalone script to generate the colony attendance plot.
+Attendance figure for every year in results/v3/: date across, time of day down.
+
+    python scripts/make_plot.py      -> figs/colony_attendance.png
+
+Each cell is the commonest class in 5 minutes. Three things are drawn differently from the results files, which are not changed:
+- ">50%" images that a second model scores as looking empty (score below 1) are drawn as "Unclear", about 0.8% of them. Many are an empty
+  ledge in haze or low sun, but some do show murres, so they are not turned into Zero. The cutoff was chosen by eye.
+- 2020: after the camera tipped on 26 Aug only the top edge of the ledge is in view, so murres are shown as present or absent.
+- 2020: from 10 Sept two cameras overlap. Only the main one is drawn, because it covers the whole period.
+2016 and 2017 are video, classified every 2 minutes (scripts/classify_videos.py). They have no score, so nothing there is marked unclear.
 """
 
-import os
 from pathlib import Path
+
 import pandas as pd
 from plotnine import (
-    ggplot, aes, geom_rect, scale_x_datetime, scale_y_continuous,
-    scale_fill_manual, labs, theme_bw, theme, element_text,
-    element_blank, facet_wrap, coord_cartesian
+    aes, element_blank, element_text, facet_wrap, geom_rect, geom_text, ggplot, guide_legend, guides, labs, scale_fill_manual, scale_x_datetime,
+    scale_y_continuous, scale_y_reverse, theme, theme_bw,
 )
 
-def standardize_classes(df):
-    """Standardize class names to match the visualization categories."""
-    df = df.copy()
-    
-    # Map class names to standardized categories
-    class_mapping = {
-        'Few_Half': '<50%',
-        'Many_All': '>50%',
-        'Zero': 'Zero'
-    }
-    
-    df['class_name'] = df['top_class'].map(class_mapping)
-    # Create categorical class index for proper ordering in plot
-    df['class_name'] = pd.Categorical(
-        df['class_name'],
-        categories=['Zero', '<50%', '>50%'],
-        ordered=True
-    )
-    return df
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "results" / "v3"
+PRESENT = "Present, amount unknown"
+UNCLEAR = "Unclear"
+UNCLEAR_BELOW = 1.0  # score
+NAMES = {"Zero": "Zero", "Few_Half": "<50%", "Many_All": ">50%"}
+COLORS = {"Zero": "#440154", "<50%": "#21908C", ">50%": "#FDE725", UNCLEAR: "#E8743B", PRESENT: "#B0B0B0"}
+LEVELS = list(COLORS)
+YEARS = sorted(int(f.name[6:10]) for f in RESULTS.glob("Marker*_attendance_v3.csv"))  # every year that has been classified
+TIP_2020 = pd.Timestamp("2020-08-26 12:16:30")
+SECOND_CAMERA_2020 = r"[\\/]10[0-2]RECNX[\\/]"
+BIN = 5  # minutes
+CAPTION = ("White: no usable images (night, or camera not running). Orange: hard to judge, often haze or low sun\n"
+           "(not checked for in 2016-2017). Gray: the camera tipped on 26 Aug 2020, so only presence is known.\n"
+           "2016-2017 are video from a different view, and 2017 is the least reliable year.")
+PAGE = (7.5, 10)  # inches: a letter page with half-inch margins. Text sizes below are what prints at this size
 
-def normalize_dates(df):
-    """Normalize dates to a common year (2000) for comparison."""
-    df = df.copy()
-    df['year'] = pd.to_datetime(df['datetime_taken']).dt.year.astype(str)
-    df['normalized_date'] = pd.to_datetime(df['datetime_taken']).apply(
-        lambda x: x.replace(year=2000)
-    )
-    return df
+
+def load():
+    parts = []
+    for year in YEARS:
+        d = pd.read_csv(RESULTS / f"Marker{year}_attendance_v3.csv", usecols=["original_path", "datetime_taken", "top_class", "score"])
+        d["dt"] = pd.to_datetime(d["datetime_taken"], errors="coerce")
+        lost = d["dt"].isna() | d["top_class"].isna()
+        wrong_year = (d["dt"].dt.year != year) & ~lost
+        if lost.any() or wrong_year.any():
+            print(f"{year}: left out {lost.sum()} images without a class or time, {wrong_year.sum()} dated in another year")
+        d = d[~lost & ~wrong_year].copy()
+        d["class_name"] = d["top_class"].map(NAMES)
+        if d["class_name"].isna().any():
+            raise ValueError(f"{year}: unknown class in the results")
+        d.loc[(d["class_name"] == ">50%") & (d["score"] < UNCLEAR_BELOW), "class_name"] = UNCLEAR
+        if year == 2020:
+            second = d["original_path"].str.contains(SECOND_CAMERA_2020)
+            print(f"2020: left out {second.sum():,} images from the second camera")
+            d = d[~second].copy()
+            d.loc[(d["dt"] >= TIP_2020) & (d["class_name"] != "Zero"), "class_name"] = PRESENT
+        # Move every year to 2000 so the dates line up. 2000 is a leap year; other years need a day added after February
+        d["when"] = d["dt"] + (pd.Timestamp("2000-01-01") - pd.Timestamp(f"{year}-01-01"))
+        if year % 4:
+            d.loc[d["dt"].dt.month > 2, "when"] += pd.Timedelta(days=1)
+        if (d["when"].dt.strftime("%m%d") != d["dt"].dt.strftime("%m%d")).any():
+            raise ValueError(f"{year}: dates moved when lining up the years")
+        parts.append(d.assign(year=str(year))[["year", "when", "class_name"]])
+    df = pd.concat(parts, ignore_index=True)
+    df["class_name"] = pd.Categorical(df["class_name"], categories=LEVELS, ordered=True)
+    return df.sort_values(["year", "when"], kind="stable").reset_index(drop=True)
+
+
+def join(d, gap, length):
+    """Join neighbors of the same class into one rectangle: the same picture with far fewer shapes to draw.
+    gap: a longer pause between images starts a new rectangle. length: how long one image stands for."""
+    new = (d["class_name"].cat.codes.diff() != 0) | (d["year"] != d["year"].shift()) | (d["when"].diff() > gap) \
+        | (d["when"].dt.normalize().diff() != pd.Timedelta(0))  # a rectangle never crosses midnight
+    r = d.assign(length=length).groupby(new.cumsum()).agg(year=("year", "first"), class_name=("class_name", "first"), xmin=("when", "first"), xmax=("when", "last"),
+                                   length=("length", "first"))
+    r["xmax"] += r.pop("length")
+    return r
+
+
+def by_hour(df):
+    """The commonest class in every 5 minutes. Ties go to the class listed first in LEVELS, so a short flush is not hidden."""
+    b = df.assign(when=df["when"].dt.floor(f"{BIN}min")).groupby(["year", "when", "class_name"], observed=True).size().reset_index(name="n")
+    b = b.sort_values(["year", "when", "n", "class_name"], ascending=[True, True, False, True]).drop_duplicates(["year", "when"])
+    step = pd.Timedelta(minutes=BIN)
+    r = join(b.reset_index(drop=True), step, step)
+    r["day"] = r["xmin"].dt.normalize()
+    r["next_day"] = r["day"] + pd.Timedelta(days=1)
+    r["top"] = (r["xmin"] - r["day"]).dt.total_seconds() / 3600
+    r["bottom"] = (r["xmax"] - r["day"]).dt.total_seconds() / 3600
+    return r
+
+
+def finish(p, name, **extra):
+    p = (p + scale_x_datetime(date_labels="%m/%d", date_breaks="10 days", expand=(0, 0))
+         + scale_fill_manual(values=COLORS, breaks=LEVELS, name="Murres on the ledge") + guides(fill=guide_legend(nrow=1))
+         + facet_wrap("~ year", ncol=1) + theme_bw(base_size=10)
+         + theme(axis_title_x=element_text(margin={"t": 4}), legend_position="bottom", strip_background=element_blank(),
+                 strip_text=element_blank(), panel_grid_major_y=element_blank(), panel_grid_minor=element_blank(),
+                 plot_caption=element_text(ha="left", size=8, color="#333333", linespacing=1.3), panel_spacing=0.006,
+                 plot_title=element_text(size=13), plot_subtitle=element_text(size=10), axis_text=element_text(size=8.5, color="#222222"),
+                 legend_title=element_text(size=9.5), legend_text=element_text(size=9), legend_key_size=12, legend_box_margin=0, **extra))
+    p.save(ROOT / "figs" / name, dpi=600, width=PAGE[0], height=PAGE[1], units="in", verbose=False)
+    print(f"saved figs/{name}", flush=True)
+
 
 def main():
-    # Ensure figs directory exists
-    os.makedirs('figs', exist_ok=True)
-    
-    # Load all available results data
-    results_dir = Path('results')
-    results_files = list(results_dir.glob('*results*.csv'))
-    
-    if not results_files:
-        print("No results files found in the 'results' directory.")
-        return
-        
-    dfs = []
-    for f in results_files:
-        df_temp = pd.read_csv(f, low_memory=False)
-        df_temp['datetime_taken'] = pd.to_datetime(df_temp['datetime_taken'])
-        dfs.append(df_temp)
+    df = load()
+    print(f"{len(df):,} images", flush=True)
+    (ROOT / "figs").mkdir(exist_ok=True)
+    title = "Gull Island Common Murre Attendance"
 
-    # Combine and prepare data
-    df = pd.concat(dfs, ignore_index=True)
-    df = standardize_classes(df)
-    df = normalize_dates(df)
-    df = df.dropna(subset=['datetime_taken', 'class_name'])
-    
-    # Define rectangle boundaries for each 30-second interval
-    df['xmax'] = df['normalized_date'] + pd.to_timedelta(30, 's')
-    
-    # Get the number of years for dynamic plot sizing
-    n_years = df['year'].nunique()
-    plot_height = n_years * 2.5  # 2.5 inches per year
-    
-    # Define colors for the viridis palette
-    colors = {
-        'Zero': '#440154',  # Dark purple
-        '<50%': '#21908C',  # Teal
-        '>50%': '#FDE725'   # Yellow
-    }
-    
-    # Create the plot
-    plot = (
-        ggplot(df, aes(fill='class_name'))
-        + geom_rect(aes(xmin='normalized_date', xmax='xmax', ymin=0, ymax=1))
-        + scale_x_datetime(date_labels='%m/%d', 
-                         date_breaks='10 days',
-                         expand=(0, 0))
-        + scale_y_continuous(expand=(0, 0))
-        + coord_cartesian(ylim=(0, 1))  # Enforce y limits
-        + scale_fill_manual(values=colors, name='Image Classification')
-        + labs(x='Date', 
-              y='',  # Remove y-axis label
-              title='Gull Island Common Murre Attendance',
-              subtitle='preliminary classification results from Marker Camera')
-        + theme_bw()
-        + theme(
-            axis_title_y=element_blank(),
-            axis_text_y=element_blank(),
-            axis_ticks_y=element_blank(),
-            axis_title_x=element_text(margin={'t': 10}),  # Add margin to x-axis title
-            legend_position='bottom',
-            #plot_title=element_text(hjust=0.5),
-            strip_background=element_blank(),
-            strip_text_y=element_text(angle=0),  # Make year labels horizontal
-            panel_grid_major_y=element_blank(),
-            panel_spacing=0.01  # Add a little space between facets
-        )
-        + facet_wrap('~ year', ncol=1)  # Facet by year, stacked vertically
-    )
-    
-    # Save the plot
-    plot.save('figs/colony_attendance.png', dpi=300, width=10, height=plot_height, units='in')
-    print("Plot has been saved to figs/colony_attendance.png")
+    h = by_hour(df)
+    # Year inside the upper left corner of its panel. That corner is always empty: it is night, and no image is taken before about 3:00 there
+    years = pd.DataFrame({"year": sorted(h["year"].unique())}).assign(day=h["day"].min() + pd.Timedelta(hours=14), top=0.4)
+    finish(ggplot(h) + geom_rect(aes(xmin="day", xmax="next_day", ymin="top", ymax="bottom", fill="class_name"))
+           + geom_text(aes(x="day", y="top", label="year"), data=years, ha="left", va="top", size=11, fontweight="bold")
+           + scale_y_reverse(breaks=[6, 12, 18], labels=["6:00", "12:00", "18:00"], limits=(24, 0), expand=(0, 0))
+           + labs(x="Date", y="Time of day", title=title, caption=CAPTION,
+                  subtitle=f"Marker camera, foreground ledge. Commonest class in each {BIN} minutes"),
+           "colony_attendance.png")
+
 
 if __name__ == "__main__":
-    main() 
+    main()

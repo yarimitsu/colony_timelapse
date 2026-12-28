@@ -24,6 +24,7 @@ pip-wheel-metadata/
 share/python-wheels/
 *.egg-info/
 .installed.cfg
+userinput.py
 *.egg
 MANIFEST
 
@@ -126,9 +127,19 @@ dmypy.json
 processed_images/
 results/
 colony_timelapse.log
+archive/
+# Kept on this computer only: datasets, working notes, one-time scripts
+/data/
+/doc/
+/keyimages/
+/labels/
+/_status.md
+/scripts/finalize_marker2025.py
+/scripts/make_targeted_sample.py
 *.csv
-!requirements.txt  # Keep requirements.txt in version control
 *.txt
+# Keep requirements.txt in version control (must come after *.txt)
+!requirements.txt
 
 # IDE
 .vscode/
@@ -152,3 +163,4 @@ Thumbs.db
 temp/
 tmp/
 *.tmp 
+.Rproj.user

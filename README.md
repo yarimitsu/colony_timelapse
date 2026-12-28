@@ -1,109 +1,60 @@
-# Colony Timelapse Image Analysis Pipeline
+# Gull Island Common Murre Attendance
 
-This project processes time lapse camera images, resizes them, and runs YOLO11 image classification to analyze temporal patterns in Common Murre colony attendance.
+Common Murre attendance on one plot on top of Gull Island, Kachemak Bay, Alaska, from about 1.9 million time-lapse images taken by the Marker camera, 2016-2025.
+A model trained on images classified by eye puts each image in one of three classes: no murres, ledge less than half full, or ledge more than half full.
 
-## Features
+![Common Murre attendance by date and time of day, 2016-2025](figs/colony_attendance.png)
 
-- **Batch Image Processing**: Resize images to 224x224px with EXIF preservation
-- **YOLO11 Classification**: Run inference using trained weights  
-- **Resume Functionality**: Skip already processed images for efficiency
-- **Automated Visualization**: Generate attendance pattern plots across multiple year
-- **Robust Pipeline**: End-to-end processing from raw images to final plots
+## Reading the figure
 
-## Project Structure
+Each panel is one year, with the date across and the time of day from top to bottom. Each cell is the commonest class in 5 minutes.
 
-```
-colony_timelapse/
-├── scripts/
-│   ├── process_year.py         # Main processing script
-│   └── make_plot.py           # Generate attendance plots
-├── src/
-│   ├── pipeline.py            # Main pipeline orchestrator
-│   ├── image_processor.py     # Image resizing and preprocessing
-│   └── yolo_classifier.py     # YOLO11 classification
-├── config/
-│   └── config.yaml            # Configuration settings
-├── models/
-│   └── yolo_weights.pt        # Pre-trained YOLO11 weights
-├── requirements.txt           # Python dependencies
-├── setup.py                  # Package installation
-└── README.md                 # This file
-```
+| Color | Meaning |
+|---|---|
+| Purple | no murres |
+| Teal | ledge less than half full |
+| Yellow | ledge more than half full |
+| Orange | hard to judge, often haze or low sun |
+| Gray | murres present, amount unknown (2020, after the camera tipped) |
+| White | no usable images |
 
-## Quick Start
+## How reliable is it?
 
-**Requirements:**
-- Python 3.8+ (download from [python.org](https://www.python.org/downloads/))
-- At least 20GB free disk space for processed images
-- CUDA GPU recommended for faster processing
+- The model agrees with images classified by eye **93%** of the time (2016-2025). By year, this ranges from 85% in 2016 to 97% in 2020.
+- Daily hours of disturbance closely match Caitlin Marsteller's independent flush record for 2016-2022 (**correlation 0.90-1.00**). 2017 is the lowest: large flushes were relatively rare after 4 July that year (37, the fewest of any year), and the model caught about two-thirds of them.
+- It is good for overall attendance and large flushes. It mostly misses flushes where fewer than 60% of the birds left.
+- Be careful with 2017 (when the camera view was farther from the ledge), frames with haze and low sun (mostly in September), and with 2021 (when the top of the ledge was out of view).
 
-**Installation:**
-1. Clone or download this repository
-2. Install dependencies:
+See [methods.md](methods.md) for details.
+
+## Running the code
+
+The code was used with Python 3.13 on Windows.
+First change the folder paths in `config/config.yaml` to your own.
+
 ```bash
 pip install -r requirements.txt
-```
 
-## Usage
+# Read image times and make small copies (also runs the original model; the next step replaces its answers)
+python scripts/process_year.py --year MarkerYYYY --source "path/to/images"
 
-### Process a Year of Data
-```bash
-python scripts/process_year.py --year YourDatasetYYYY --source "path/to/your/images"
-```
+# Classify -> results/v3/MarkerYYYY_attendance_v3.csv
+python scripts/rerun_attendance.py --years YYYY
 
-### Generate Attendance Plot
-```bash
+# Draw the figure from every year in results/v3
 python scripts/make_plot.py
 ```
 
-## Configuration
+The 2016 and 2017 videos are handled by `scripts/classify_videos.py`.
 
-Key settings in `config/config.yaml`:
-- **Image size**: 224x224 pixels (optimized for YOLO11)
-- **File patterns**: Automatically detects MLB_*.JPG or RCNX*.JPG
-- **Output directories**: `processed_images/` and `results/`
-- **YOLO settings**: Batch size, confidence threshold, device selection
+| Folder | Contents |
+|---|---|
+| `figs/` | the attendance figure |
+| `models/` | `attendance_v3.pt` (attendance classes), `attendance_score.pt` (orange flag in the figure), `yolo_weights.pt` (original model) |
+| `scripts/` | labeling, training, classifying and plotting |
+| `src/`, `config/` | supporting code and settings |
 
-## Resume Functionality
+## Credits
 
-The pipeline automatically resumes interrupted processing:
-- **Image Processing**: Skips already resized images (newly implemented)
-- **Classification**: Loads existing results and processes only new images  
-
-## Output
-
-The pipeline produces:
-- **Processed Images**: Resized (224x224) in `processed_images/[Year]/`
-- **Results CSV**: Classifications with metadata in `results/`
-- **Attendance Plot**: Visualization in `figs/colony_attendance.png`
-- **Processing Logs**: Detailed logs in `colony_timelapse.log`
-
-## Model Information
-
-**Pre-trained Model**
-- YOLO11 classification model: `models/yolo_weights.pt`
-- Classes: `Zero`, `Few_Half` (<50%), `Many_All` (>50%)
-- Input: 224x224 pixel images
-- Optimized for Common Murre colony analysis
-
-### Model Training Details
-
-The included YOLO11 weights were trained specifically on Common Murre colony data from the Marker Camera on Gull Island:
-
-- **Training Dataset**: 6,054 hand-labeled images from timelapse cameras
-- **Class Distribution**:
-  - `Zero`: 4,197 images (3,357 train, 840 validation)
-  - `Few_Half`: 648 images (518 train, 130 validation) 
-  - `Many_All`: 1,209 images (967 train, 242 validation)
-- **Model Performance**:
-  - Overall Accuracy: **99.67%**
-  - `Few_Half` Class: Precision 99.22%, Recall 97.69%, F1-Score 98.45%
-  - `Many_All` Class: Precision 99.59%, Recall 99.59%, F1-Score 99.59%
-  - `Zero` Class: Precision 99.76%, Recall 100.00%, F1-Score 99.88%
-
-## File Patterns
-
-Automatically detects and processes:
-- **MLB_*.JPG** or **RCNX*.JPG** 
-- Supports numbered camera folders (e.g., `100RECNX`, `101RECNX`, etc.)
-- Automatically ignores backup and system directories
+Flush record: Caitlin Marsteller (2016-2020 published in Marsteller et al. 2024, Marine Ornithology 52: 129-139), with updated data in 2021-2022.
+The orange flag uses scores learned from the [USGS Flow Photo Explorer](https://www.usgs.gov/apps/ecosheds/fpe/).

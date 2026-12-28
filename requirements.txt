@@ -1,0 +1,17 @@
+# Core dependencies
+Pillow>=9.0.0  # Image processing
+pandas>=1.5.0  # Data manipulation
+numpy>=1.21.0  # Numerical operations
+tqdm>=4.65.0  # Progress bars
+PyYAML>=6.0  # Configuration file handling
+exifread>=3.0.0  # EXIF metadata reading
+piexif>=1.1.3  # EXIF metadata manipulation
+ultralytics>=8.0.0  # YOLO model
+torch>=2.0.0
+scikit-learn>=1.0  # splitting the labels by date (retrain_attendance.py)
+
+# Optional dependencies
+jupyter>=1.0.0  # For running notebooks
+matplotlib>=3.4.0  # For plotting
+seaborn>=0.11.0  # For enhanced plotting
+plotnine>=0.12.0 
