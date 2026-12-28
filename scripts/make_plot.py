@@ -3,6 +3,7 @@
 Attendance figure for every year in results/v3/: date across, time of day down.
 
     python scripts/make_plot.py      -> figs/colony_attendance.png
+                                        results/attendance_5min.csv   the same data, one row per 5 minutes, for sharing
 
 Each cell is the commonest class in 5 minutes. Three things are drawn differently from the results files, which are not changed:
 - ">50%" images that a second model scores as looking empty (score below 1) are drawn as "Unclear", about 0.8% of them. Many are an empty
@@ -83,6 +84,7 @@ def join(d, gap, length):
 def by_hour(df):
     """The commonest class in every 5 minutes. Ties go to the class listed first in LEVELS, so a short flush is not hidden."""
     b = df.assign(when=df["when"].dt.floor(f"{BIN}min")).groupby(["year", "when", "class_name"], observed=True).size().reset_index(name="n")
+    b["n_images"] = b.groupby(["year", "when"])["n"].transform("sum")
     b = b.sort_values(["year", "when", "n", "class_name"], ascending=[True, True, False, True]).drop_duplicates(["year", "when"])
     step = pd.Timedelta(minutes=BIN)
     r = join(b.reset_index(drop=True), step, step)
@@ -90,7 +92,17 @@ def by_hour(df):
     r["next_day"] = r["day"] + pd.Timedelta(days=1)
     r["top"] = (r["xmin"] - r["day"]).dt.total_seconds() / 3600
     r["bottom"] = (r["xmax"] - r["day"]).dt.total_seconds() / 3600
-    return r
+    return b, r
+
+
+def save_table(b):
+    """What the figure shows, with real dates (the figure moves every year to 2000). Times are the start of the 5 minutes, Alaska daylight time."""
+    out = pd.DataFrame({"year": b["year"], "date": b["year"] + b["when"].dt.strftime("-%m-%d"), "time": b["when"].dt.strftime("%H:%M"),
+                        "attendance": b["class_name"].astype(str), "n_images": b["n_images"]})
+    if out.isna().any().any() or out.duplicated(["date", "time"]).any():
+        raise ValueError("empty cells or repeated times in the table")
+    out.to_csv(ROOT / "results" / "attendance_5min.csv", index=False)
+    print(f"saved results/attendance_5min.csv, {len(out):,} rows")
 
 
 def finish(p, name, **extra):
@@ -112,7 +124,8 @@ def main():
     (ROOT / "figs").mkdir(exist_ok=True)
     title = "Gull Island Common Murre Attendance"
 
-    h = by_hour(df)
+    b, h = by_hour(df)
+    save_table(b)
     # Year inside the upper left corner of its panel. That corner is always empty: it is night, and no image is taken before about 3:00 there
     years = pd.DataFrame({"year": sorted(h["year"].unique())}).assign(day=h["day"].min() + pd.Timedelta(hours=14), top=0.4)
     finish(ggplot(h) + geom_rect(aes(xmin="day", xmax="next_day", ymin="top", ymax="bottom", fill="class_name"))
